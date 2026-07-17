@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Message my board — Hanh Nguyen</title>
+  <meta name="description" content="Put a message on Hanh's Vestaboard">
+  <style>
+    :root {
+      --bg: #faf9f7;
+      --text: #1a1a1a;
+      --muted: #6b6b6b;
+      --accent: #2f6f4f;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #161615;
+        --text: #ececea;
+        --muted: #9a9a97;
+        --accent: #7fbf9e;
+      }
+    }
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body {
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      min-height: 100svh;
+      display: flex;
+      align-items: flex-start;
+      justify-content: center;
+      padding: 4rem 2rem 2rem;
+    }
+    main { max-width: 32rem; width: 100%; }
+    h1 {
+      font-size: clamp(2rem, 6vw, 3rem);
+      font-weight: 650;
+      letter-spacing: -0.02em;
+      margin-bottom: 1rem;
+    }
+    p {
+      font-size: 1.125rem;
+      line-height: 1.6;
+      color: var(--muted);
+    }
+    a { color: var(--accent); }
+    form { margin-top: 2rem; display: flex; flex-direction: column; gap: 1rem; }
+    textarea, input {
+      font: inherit;
+      color: var(--text);
+      background: var(--bg);
+      border: 1px solid var(--muted);
+      border-radius: 6px;
+      padding: 0.75rem;
+      width: 100%;
+    }
+    textarea {
+      resize: vertical;
+      text-transform: uppercase;
+    }
+    textarea:focus, input:focus { outline: 2px solid var(--accent); border-color: transparent; }
+    .counter {
+      font-size: 0.875rem;
+      color: var(--muted);
+      text-align: right;
+      margin-top: -0.5rem;
+    }
+    button {
+      font: inherit;
+      font-weight: 600;
+      color: var(--bg);
+      background: var(--accent);
+      border: none;
+      border-radius: 6px;
+      padding: 0.75rem;
+      cursor: pointer;
+    }
+    button:disabled { opacity: 0.6; cursor: default; }
+    #status { min-height: 1.8rem; font-size: 1rem; }
+    #status.ok { color: var(--accent); }
+    footer {
+      margin-top: 3rem;
+      font-size: 0.875rem;
+      color: var(--muted);
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Put a message on my board</h1>
+    <p>I have a <a href="https://www.vestaboard.com">Vestaboard</a> on my wall — a mechanical split-flap display. Type something short and it'll flip into place. If a few people write at once, messages take turns, about two minutes each.</p>
+    <form id="form">
+      <textarea id="text" rows="4" maxlength="132" placeholder="SAY SOMETHING NICE" required></textarea>
+      <div class="counter"><span id="count">0</span>/132</div>
+      <input id="passphrase" type="password" autocomplete="off" placeholder="Passphrase (ask me!)" required>
+      <button id="send" type="submit">Send to the board</button>
+      <p id="status" aria-live="polite"></p>
+    </form>
+    <footer>© 2026 Hanh Nguyen</footer>
+  </main>
+  <script>
+    const WORKER_URL = "https://vestaboard-guestbook.hahndnguyen.workers.dev/message";
+
+    const form = document.getElementById("form");
+    const textEl = document.getElementById("text");
+    const passEl = document.getElementById("passphrase");
+    const sendBtn = document.getElementById("send");
+    const statusEl = document.getElementById("status");
+    const countEl = document.getElementById("count");
+
+    passEl.value = localStorage.getItem("board-passphrase") || "";
+
+    // Mirrors the server's normalization; the server stays authoritative.
+    const CHARSET_RE = /^[A-Z0-9 !@#$()\-+&=;:'"%,.\/?°]*$/;
+    const SMART = { "‘": "'", "’": "'", "“": '"', "”": '"', "–": "-", "—": "-", "…": "..." };
+    function normalize(t) {
+      return t.normalize("NFD").replace(/[̀-ͯ]/g, "")
+        .replace(/[‘’“”–—…]/g, c => SMART[c])
+        .replace(/\s+/g, " ").trim().toUpperCase();
+    }
+
+    function show(msg, ok) {
+      statusEl.textContent = msg;
+      statusEl.className = ok ? "ok" : "";
+    }
+
+    textEl.addEventListener("input", () => { countEl.textContent = textEl.value.length; });
+
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const normalized = normalize(textEl.value);
+      if (!normalized) return show("Say something!");
+      if (!CHARSET_RE.test(normalized)) {
+        const bad = [...new Set([...textEl.value].filter(c => !CHARSET_RE.test(normalize(c))))];
+        return show("These can't be shown on the board: " + bad.join(" "));
+      }
+      if (normalized.split(" ").some(w => w.length > 22)) {
+        return show("A word longer than 22 letters can't fit on one row.");
+      }
+
+      sendBtn.disabled = true;
+      show("Sending…");
+      try {
+        const res = await fetch(WORKER_URL, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ text: textEl.value, passphrase: passEl.value }),
+        });
+        const body = await res.json();
+        if (res.ok) {
+          localStorage.setItem("board-passphrase", passEl.value);
+          textEl.value = "";
+          countEl.textContent = "0";
+          show(body.message, true);
+        } else {
+          if (body.error === "bad_passphrase") {
+            localStorage.removeItem("board-passphrase");
+            passEl.focus();
+          }
+          show(body.message || "Something went wrong — try again.");
+        }
+      } catch {
+        show("Couldn't reach the board server — try again.");
+      } finally {
+        sendBtn.disabled = false;
+      }
+    });
+  </script>
+</body>
+</html>
